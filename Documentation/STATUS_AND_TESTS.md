@@ -7,7 +7,7 @@ Partial:
 * Preset recipes were level-matched and checked by measurement, not by ear.
 
 Not done yet:
-* Builds and tests on macOS and Windows; AU validation; testing in Logic Pro or any other commercial DAW.
+* macOS build and AU validation; testing in Logic Pro, or in any commercial DAW on Windows.
 * pluginval, installers, code signing, notarisation.
 
 # Tests
@@ -18,6 +18,8 @@ Not done yet:
 | `choralis_host_test <plugin>` | Loads the finished VST3/AU through a plugin host at 44.1-192 kHz, saves and reopens |
 | `choralis_render <n> out.wav` | Renders factory preset n |
 | `choralis_demo <dir>` | Renders the demo pieces |
+
+Windows x64 (GitHub Actions, MSVC, 24 Dec 2026): build succeeded; core tests and VST3 host test passed.
 
 Results on 24 Dec 2026, Linux x64, clang 18: core 18305 checks, 0 failed; plugin test 0 failed; VST3 host test 0 failed.
 The local build had JUCE's ALSA, Xrandr, Xinerama, Xcursor, Xinput and Xrender options off because those headers were missing.
