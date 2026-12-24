@@ -1,0 +1,62 @@
+#include "Controls.h"
+using namespace choralis;
+ParamControl::ParamControl (ChoralisProcessor& p, int i, juce::String l) : index (i), proc (p), par (p.param (i)), label (std::move (l)) { setTooltip (juce::String (par.meta.name) + (par.meta.kind == Kind::Bool || par.meta.kind == Kind::Choice ? "" : "\nDrag to change, Shift = fine, double-click = default") + "\nRight-click: MIDI Learn, Macro, Lock"); }
+void ParamControl::touch() { proc.lastTouched = juce::String (par.meta.name).toUpperCase() + "   " + par.getText (par.getValue(), 0); }
+void ParamControl::begin() { par.beginChangeGesture(); } void ParamControl::end() { par.endChangeGesture(); }
+void ParamControl::mouseEnter (const juce::MouseEvent&) { over = true; touch(); repaint(); } void ParamControl::mouseExit (const juce::MouseEvent&) { over = false; repaint(); }
+void ParamControl::poll() { const float v = par.getValue(); const int f = (proc.locked (index) ? 1 : 0) | (proc.learning() == index ? 2 : 0); if (f != flags) { flags = f; repaint(); } if (std::abs (v - shown) > 1.0e-4f) { shown = shown < 0 || par.isDiscrete() || std::abs (v - shown) < 0.004f ? v : shown + (v - shown) * 0.55f; repaint(); } }
+void ParamControl::menu() {
+    juce::PopupMenu m, mac; m.addSectionHeader (par.meta.name); m.addItem (1, "Reset to default"); m.addItem (2, "Lock from Randomize", true, proc.locked (index)); m.addSeparator(); const int cc = proc.ccFor (index);
+    m.addItem (3, proc.learning() == index ? "MIDI Learn: waiting for a controller..." : "MIDI Learn"); if (cc >= 0) m.addItem (4, "Forget CC " + juce::String (cc)); m.addSeparator();
+    static const int depth[] = { 100, 50, 25, -25, -50, -100 }; for (int s = 1; s < kModSources; ++s) { juce::PopupMenu d; for (int k = 0; k < 6; ++k) d.addItem (1000 + s * 10 + k, juce::String (depth[k] > 0 ? "+" : "") + juce::String (depth[k]) + " %"); mac.addSubMenu (modSourceName (s), d); } m.addSubMenu ("Modulate from", mac);
+    juce::Component::SafePointer<ParamControl> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int r) { if (! safe || r == 0) return; auto& s = *safe; if (r == 1) { s.begin(); s.par.setValueNotifyingHost (s.par.getDefaultValue()); s.end(); } else if (r == 2) s.proc.setLocked (s.index, ! s.proc.locked (s.index)); else if (r == 3) s.proc.startLearn (s.index); else if (r == 4) s.proc.clearCc (s.index); else if (r >= 1000) { const int src = (r - 1000) / 10, k = (r - 1000) % 10; s.proc.lastTouched = s.proc.assignMod (src, s.index, (float) depth[k] / 100.0f) < 0 ? juce::String ("MODULATION SLOTS FULL") : juce::String (modSourceName (src)) + " > " + juce::String (s.par.meta.name); } });
+}
+void Knob::paint (juce::Graphics& g) {
+    auto b = getLocalBounds().toFloat(); auto t = b.removeFromBottom (13); const auto& m = par.meta; const float c = m.min < 0 && m.kind != Kind::Log ? m.toNorm (0) : 0; const float d = std::min (b.getWidth(), b.getHeight()); theme::drawKnob (g, b.withSizeKeepingCentre (d, d), juce::jlimit (0.0f, 1.0f, shown), c, style, over || drag);
+    g.setFont (theme::font (11)); g.setColour (flags & 2 ? theme::glow : over ? theme::cream : theme::text.withAlpha (0.86f)); g.drawFittedText (flags & 2 ? "LEARN" : over || drag ? par.getText (par.getValue(), 0) : label, t.toNearestInt(), juce::Justification::centred, 1, 0.7f); if (flags & 1) { g.setColour (theme::glow); g.fillEllipse (b.getRight() - 8, b.getY() + 2, 5, 5); }
+}
+void Knob::mouseDown (const juce::MouseEvent& e) { if (e.mods.isPopupMenu()) { menu(); return; } drag = true; start = par.getValue(); last = e.position.y - e.position.x; begin(); }
+void Knob::mouseDrag (const juce::MouseEvent& e) { if (! drag) return; const float q = e.position.y - e.position.x; start = juce::jlimit (0.0f, 1.0f, start + (last - q) * (e.mods.isShiftDown() ? 0.0008f : 0.005f)); last = q; par.setValueNotifyingHost (start); touch(); }
+void Knob::mouseUp (const juce::MouseEvent&) { if (drag) { drag = false; end(); repaint(); } }
+void Knob::mouseDoubleClick (const juce::MouseEvent&) { begin(); par.setValueNotifyingHost (par.getDefaultValue()); end(); touch(); }
+void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { const float st = par.isDiscrete() ? (w.deltaY > 0 ? 1.0f : -1.0f) / (float) std::max (1, par.meta.steps() - 1) : w.deltaY * (e.mods.isShiftDown() ? 0.02f : 0.12f); begin(); par.setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, par.getValue() + st)); end(); touch(); }
+void Toggle::paint (juce::Graphics& g) { theme::drawButton (g, getLocalBounds().toFloat(), flags & 2 ? "LEARN" : label, par.plain() > 0.5f, over, 11.5f); if (flags & 1) { g.setColour (juce::Colours::red.darker()); g.fillEllipse ((float) getWidth() - 8, 4, 4, 4); } }
+void Toggle::mouseDown (const juce::MouseEvent& e) { if (e.mods.isPopupMenu()) { menu(); return; } begin(); par.setValueNotifyingHost (par.plain() > 0.5f ? 0.0f : 1.0f); end(); touch(); repaint(); }
+void Choice::paint (juce::Graphics& g) { auto b = getLocalBounds(); if (label.isNotEmpty()) { g.setFont (theme::font (11)); g.setColour (flags & 2 ? theme::glow : theme::text.withAlpha (0.86f)); g.drawFittedText (label, b.removeFromBottom (13), juce::Justification::centred, 1, 0.7f); } b = b.withSizeKeepingCentre (b.getWidth(), std::min (24, b.getHeight())); theme::drawDisplay (g, b.toFloat()); g.setColour (over ? theme::green.brighter (0.4f) : theme::green); g.setFont (theme::mono (12)); g.drawFittedText (par.getText (par.getValue(), 0), b.reduced (5, 0), juce::Justification::centred, 1, 0.65f); if (flags & 1) { g.setColour (theme::glow); g.fillEllipse ((float) getWidth() - 6, 1, 4, 4); } }
+void Choice::mouseDown (const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu()) { menu(); return; } juce::PopupMenu m; const int cur = (int) std::lround (par.plain() - par.meta.min); for (int i = 0; i < par.meta.steps(); ++i) m.addItem (i + 1, juce::String (par.meta.text (par.meta.min + (float) i)), true, i == cur);
+    juce::Component::SafePointer<Choice> s (this); m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withItemThatMustBeVisible (cur + 1), [s] (int r) { if (s && r > 0) { s->begin(); s->par.setValueNotifyingHost (s->par.meta.toNorm (s->par.meta.min + (float) (r - 1))); s->end(); s->touch(); } });
+}
+void Choice::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) { begin(); par.setValueNotifyingHost (par.meta.toNorm (par.plain() + (w.deltaY > 0 ? -1.0f : 1.0f))); end(); touch(); }
+
+BarLane::BarLane (ChoralisProcessor& p, std::vector<int> i, juce::String n, std::function<int()> h) : proc (p), ids (std::move (i)), seen (ids.size(), -1.0f), playhead (std::move (h)) { setTooltip (n + "\nDraw with the mouse, double-click = default"); }
+void BarLane::poll() { bool r = false; for (size_t i = 0; i < ids.size(); ++i) { const float v = proc.param (ids[i]).getValue(); if (v != seen[i]) { seen[i] = v; r = true; } } if (playhead) if (const int h = playhead(); h != ph) { ph = h; r = true; } if (r) repaint(); }
+void BarLane::paint (juce::Graphics& g) {
+    const auto b = getLocalBounds().toFloat(); const float w = b.getWidth() / (float) ids.size(); 
+    for (size_t i = 0; i < ids.size(); ++i) {
+        auto c = juce::Rectangle<float> (b.getX() + w * (float) i, b.getY(), w, b.getHeight()).reduced (1.5f, 1); auto& p = proc.param (ids[i]); const float v = p.getValue(); const bool hot = (int) i == ph;
+        if (p.isBoolean()) { theme::drawButton (g, c, juce::String ((int) i + 1), v > 0.5f, hot, 10.5f); continue; }
+        g.setColour (theme::display); g.fillRoundedRectangle (c, 2); if (hot) { g.setColour (theme::glow.withAlpha (0.16f)); g.fillRoundedRectangle (c, 2); }
+        const bool bip = p.meta.min < 0; const float z = bip ? c.getCentreY() : c.getBottom() - 1, y = c.getBottom() - 1 - v * (c.getHeight() - 2); g.setColour (theme::green.withAlpha (hot ? 0.75f : 0.42f)); g.fillRect (juce::Rectangle<float> (c.getX() + 2, std::min (y, z), c.getWidth() - 4, std::max (1.5f, std::abs (z - y)))); g.setColour (theme::green); g.fillRect (c.getX() + 2, y - 1, c.getWidth() - 4, 1.6f);
+        if (c.getHeight() > 26 && w > 36) { g.setFont (theme::mono (10)); g.setColour (theme::cream); g.drawText (p.getText (v, 0).upToFirstOccurrenceOf (" ", false, false), c.removeFromTop (12), juce::Justification::centred); }
+    }
+}
+void BarLane::edit (const juce::MouseEvent& e, bool down) {
+    const int i = juce::jlimit (0, (int) ids.size() - 1, (int) (e.position.x / (float) getWidth() * (float) ids.size())); auto& p = proc.param (ids[(size_t) i]);
+    if (i != grabbed) { if (grabbed >= 0) proc.param (ids[(size_t) grabbed]).endChangeGesture(); grabbed = i; p.beginChangeGesture(); }
+    if (p.isBoolean()) { if (down) paintValue = p.getValue() < 0.5f; p.setValueNotifyingHost ((float) paintValue); } else p.setValueNotifyingHost (e.getNumberOfClicks() > 1 ? p.getDefaultValue() : juce::jlimit (0.0f, 1.0f, 1 - (e.position.y - 2) / ((float) getHeight() - 4)));
+    proc.lastTouched = juce::String (p.meta.name).toUpperCase() + "   " + p.getText (p.getValue(), 0); repaint();
+}
+void BarLane::mouseDown (const juce::MouseEvent& e) { edit (e, true); } void BarLane::mouseDrag (const juce::MouseEvent& e) { if (e.getNumberOfClicks() < 2) edit (e, false); } void BarLane::mouseUp (const juce::MouseEvent&) { if (grabbed >= 0) proc.param (ids[(size_t) grabbed]).endChangeGesture(); grabbed = -1; }
+
+EnvelopeEditor::EnvelopeEditor (ChoralisProcessor& p, int i) : proc (p), a (i) { setTooltip ("Drag the points: attack, decay + sustain, release"); }
+std::array<juce::Point<float>, 4> EnvelopeEditor::pts() const { const auto b = getLocalBounds().toFloat().reduced (10, 9); const float w = b.getWidth() / 3.4f; const float x1 = b.getX() + 4 + proc.param (a).getValue() * w, x2 = x1 + 6 + proc.param (a + 1).getValue() * w, y = b.getBottom() - proc.value (a + 2) * b.getHeight(), x3 = x2 + b.getWidth() * 0.12f, x4 = x3 + 6 + proc.param (a + 3).getValue() * w; return { juce::Point<float> { x1, b.getY() }, { x2, y }, { x3, y }, { x4, b.getBottom() } }; }
+void EnvelopeEditor::poll() { float s = 0; for (int i = 0; i < 4; ++i) s = s * 3.1f + proc.param (a + i).getValue(); if (s != sum) { sum = s; repaint(); } }
+void EnvelopeEditor::paint (juce::Graphics& g) {
+    theme::drawDisplay (g, getLocalBounds().toFloat()); const auto b = getLocalBounds().toFloat().reduced (10, 9); g.setColour (theme::greenDim.withAlpha (0.25f)); for (int i = 1; i < 4; ++i) g.drawHorizontalLine ((int) (b.getY() + b.getHeight() * (float) i / 4), b.getX(), b.getRight());
+    const auto p = pts(); juce::Path c; c.startNewSubPath (b.getX(), b.getBottom()); c.lineTo (p[0]); c.quadraticTo (p[0].x + (p[1].x - p[0].x) * 0.25f, p[1].y, p[1].x, p[1].y); c.lineTo (p[2]); c.quadraticTo (p[2].x + (p[3].x - p[2].x) * 0.25f, p[3].y, p[3].x, p[3].y); juce::Path f (c); f.closeSubPath(); g.setColour (theme::green.withAlpha (0.12f)); g.fillPath (f); g.setColour (theme::green); g.strokePath (c, juce::PathStrokeType (1.6f)); for (int i : { 0, 1, 3 }) g.fillEllipse (juce::Rectangle<float> (7, 7).withCentre (p[(size_t) i]));
+}
+void EnvelopeEditor::mouseDown (const juce::MouseEvent& e) { const auto p = pts(); node = 0; float d = 1e9f; for (int i : { 0, 1, 3 }) if (const float q = p[(size_t) i].getDistanceFrom (e.position); q < d) { d = q; node = i; } if (node == 0) proc.param (a).beginChangeGesture(); else if (node == 1) { proc.param (a + 1).beginChangeGesture(); proc.param (a + 2).beginChangeGesture(); } else proc.param (a + 3).beginChangeGesture(); }
+void EnvelopeEditor::mouseDrag (const juce::MouseEvent& e) { const auto b = getLocalBounds().toFloat().reduced (10, 9); const float w = b.getWidth() / 3.4f; const auto p = pts(); auto set = [&] (int k, float v) { proc.param (a + k).setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v)); }; if (node == 0) set (0, (e.position.x - b.getX() - 4) / w); if (node == 1) { set (1, (e.position.x - p[0].x - 6) / w); set (2, (b.getBottom() - e.position.y) / b.getHeight()); } if (node == 3) set (3, (e.position.x - p[2].x - 6) / w); auto& q = proc.param (a + node); proc.lastTouched = juce::String (q.meta.name).toUpperCase() + "   " + q.getText (q.getValue(), 0); }
+void EnvelopeEditor::mouseUp (const juce::MouseEvent&) { if (node == 0) proc.param (a).endChangeGesture(); else if (node == 1) { proc.param (a + 1).endChangeGesture(); proc.param (a + 2).endChangeGesture(); } else if (node == 3) proc.param (a + 3).endChangeGesture(); node = -1; }

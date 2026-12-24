@@ -1,0 +1,7 @@
+CHORALIS source code (Source/, Tests/, Scripts/, Documentation/): original work, belongs to the project owner.
+Choose and insert your own licence text here before distributing.
+
+JUCE is not included. It is downloaded at build time and is dual-licensed: AGPLv3 or the commercial JUCE licence.
+Releasing CHORALIS as a closed-source product requires a JUCE licence that fits your case; under AGPLv3 you must
+publish the complete source. See https://juce.com/get-juce/
+VST is a trademark of Steinberg Media Technologies GmbH.

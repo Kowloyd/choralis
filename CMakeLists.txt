@@ -1,0 +1,73 @@
+cmake_minimum_required (VERSION 3.22)
+project (CHORALIS VERSION 0.9.0 LANGUAGES C CXX)
+set (CMAKE_CXX_STANDARD 20)
+set (CMAKE_CXX_STANDARD_REQUIRED ON)
+set (CMAKE_CXX_EXTENSIONS OFF)
+set (CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # no Visual C++ redistributable needed
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set (CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+option (CHORALIS_BUILD_PLUGIN "Build VST3 / AU / Standalone (needs JUCE)" ON)
+option (CHORALIS_BUILD_TESTS  "Build core tests and the offline renderer" ON)
+set (JUCE_PATH "" CACHE PATH "Existing JUCE 8/9 checkout; empty = download the pinned version")
+
+# ---- Core: plain C++20, no dependencies -------------------------------------------------
+file (GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS Source/Core/*.cpp Source/Core/*.h Source/Core/*.def Source/Core/*.inc)
+add_library (choralis_core STATIC ${CORE_SOURCES})
+target_include_directories (choralis_core PUBLIC Source)
+target_compile_features (choralis_core PUBLIC cxx_std_20)
+set_target_properties (choralis_core PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+if (MSVC)
+  target_compile_options (choralis_core PRIVATE /W3 /fp:precise $<$<CONFIG:Release>:/O2 /Oi>)
+  target_compile_definitions (choralis_core PUBLIC _USE_MATH_DEFINES NOMINMAX)
+else()
+  target_compile_options (choralis_core PRIVATE -Wall -Wextra $<$<CONFIG:Release>:-O3> -fno-math-errno -fno-trapping-math)
+endif()
+
+if (CHORALIS_BUILD_TESTS)
+  enable_testing()
+  add_executable (choralis_tests Tests/tests.cpp)
+  add_executable (choralis_render Tests/render.cpp)
+  target_link_libraries (choralis_tests PRIVATE choralis_core)
+  target_link_libraries (choralis_render PRIVATE choralis_core)
+  add_executable (choralis_demo Tests/demo.cpp)
+  target_link_libraries (choralis_demo PRIVATE choralis_core)
+  add_test (NAME core COMMAND choralis_tests)
+endif()
+
+# ---- Plugin --------------------------------------------------------------------------------
+if (CHORALIS_BUILD_PLUGIN)
+  if (JUCE_PATH)
+    add_subdirectory (${JUCE_PATH} ${CMAKE_BINARY_DIR}/JUCE)
+  else()
+    include (FetchContent)
+    FetchContent_Declare (JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.7 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable (JUCE)
+  endif()
+  set (FORMATS VST3 Standalone)
+  if (APPLE)
+    list (APPEND FORMATS AU)
+  endif()
+  juce_add_plugin (Choralis
+    COMPANY_NAME "Choralis Audio" BUNDLE_ID com.choralisaudio.choralis
+    PLUGIN_MANUFACTURER_CODE Chrl PLUGIN_CODE Chr1 PRODUCT_NAME "CHORALIS" DESCRIPTION "Cinematic Formant Choir Synthesizer"
+    FORMATS ${FORMATS} IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT FALSE EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    VST3_CATEGORIES Instrument Synth AU_MAIN_TYPE kAudioUnitType_MusicDevice COPY_PLUGIN_AFTER_BUILD FALSE NEEDS_WEB_BROWSER FALSE NEEDS_CURL FALSE)
+  file (GLOB PLUGIN_SOURCES CONFIGURE_DEPENDS Source/Plugin/*.cpp Source/Plugin/*.h Source/GUI/*.cpp Source/GUI/*.h)
+  target_sources (Choralis PRIVATE ${PLUGIN_SOURCES})
+  target_compile_definitions (Choralis PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_APPLICATION_NAME_STRING="CHORALIS")
+  target_link_libraries (Choralis PRIVATE choralis_core juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+  # Headless host test: state round trip, buffer sizes, editor pages rendered to PNG
+  if (CHORALIS_BUILD_TESTS)
+    juce_add_console_app (choralis_plugin_test PRODUCT_NAME "choralis_plugin_test")
+    target_sources (choralis_plugin_test PRIVATE Tests/plugin_test.cpp ${PLUGIN_SOURCES})
+    target_compile_definitions (choralis_plugin_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="CHORALIS" JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries (choralis_plugin_test PRIVATE choralis_core juce::juce_audio_utils juce::juce_recommended_config_flags)
+    # Loads the finished VST3 / AU through JUCE's plugin host, like a DAW does
+    juce_add_console_app (choralis_host_test PRODUCT_NAME "choralis_host_test")
+    target_sources (choralis_host_test PRIVATE Tests/host_test.cpp)
+    target_compile_definitions (choralis_host_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries (choralis_host_test PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+  endif()
+endif()

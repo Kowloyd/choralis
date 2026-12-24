@@ -1,0 +1,35 @@
+name: macOS and Linux build
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macOS-universal, args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0' }
+          - { os: ubuntu-latest, name: Linux-x64, args: '' }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcomposite-dev libxrender-dev libfreetype-dev libfontconfig1-dev
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.args }}
+      - run: cmake --build build --config Release --parallel 3
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Pack
+        run: |
+          cd build/Choralis_artefacts/Release
+          rm -f *.a
+          if [ "$RUNNER_OS" = macOS ]; then codesign --force --deep -s - VST3/CHORALIS.vst3 AU/CHORALIS.component Standalone/CHORALIS.app; fi
+          tar czf "$GITHUB_WORKSPACE/CHORALIS-${{ matrix.name }}.tar.gz" *
+      - uses: actions/upload-artifact@v4
+        with: { name: 'CHORALIS-${{ matrix.name }}', path: '*.tar.gz' }
+      - name: Validate AU
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/Choralis_artefacts/Release/AU/CHORALIS.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu Chr1 Chrl
